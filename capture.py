@@ -2,113 +2,141 @@ import cv2
 import time
 import os
 import threading
+import logging
+import serial
+import serial.tools.list_ports
 from collections import deque
 from datetime import datetime
-from cam import Cam
+from cam import Cam 
 
-class Capture:
-    def __init__(self, segundos=30, fps=30, pasta="lances"):
-        """
-        Inicializa o sistema de captura "Replay".
-        :param segundos: Tempo de buffer para manter na memória (ex: 30s).
-        :param fps: Taxa de quadros desejada para a gravação.
-        :param pasta: Nome da pasta onde os vídeos serão salvos.
-        """
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s', datefmt='%H:%M:%S')
+
+class CaptureSystem:
+    def __init__(self, segundos=30, fps=30, pasta="videos_salvos", porta_arduino=None):
         self.fps = fps
         self.buffer_len = segundos * fps
-        self.buffer = deque(maxlen=self.buffer_len)
-        
-        self.camera = Cam()
-        
-        self.frame_delay = 1.0 / self.fps 
-        
         self.pasta_destino = pasta
+        self.porta_arduino = porta_arduino
+        
+        self.buffer_lock = threading.Lock()
+        self.buffer = deque(maxlen=self.buffer_len)
+        self.stop_event = threading.Event()
+        self.camera = Cam()
+        self.frame_delay = 1.0 / self.fps
+
         os.makedirs(self.pasta_destino, exist_ok=True)
-        print(f"📂 Pasta de destino configurada: ./{self.pasta_destino}/")
 
     def start(self):
-        """Inicia a conexão com a câmera, a thread de buffer e a interface."""
-        print("🔌 Conectando à câmera...")
-        self.camera.connect()
-
-        while self.camera.frame is None:
-            print("⏳ Aguardando sinal da câmera...")
-            time.sleep(0.1)
-
-        print("🎬 Câmera online! Sistema de Replay pronto.")
-        
-        threading.Thread(target=self.capture_thread, daemon=True).start()
-        
-        self.run_interface()
-
-    def capture_thread(self):
-        """
-        Thread Produtora:
-        Captura frames e coloca no buffer respeitando o tempo do FPS.
-        Isso corrige o problema do vídeo ter "apenas 1 frame" ou ficar acelerado.
-        """
-        while True:
-            start_time = time.time()
+        try:
+            logging.info("Iniciando sistema...")
+            self.camera.connect()
             
+            tentativas = 0
+            while self.camera.frame is None:
+                time.sleep(0.1)
+                tentativas += 1
+                if tentativas > 50: raise TimeoutError("Câmera não responde.")
+
+            threading.Thread(target=self._capture_loop, daemon=True).start()
+            
+            if self.porta_arduino:
+                threading.Thread(target=self._arduino_worker, daemon=True).start()
+            else:
+                logging.info("Nenhuma porta Serial definida. Modo apenas Teclado.")
+
+            self._run_interface()
+
+        except Exception as e:
+            logging.critical(f"Erro fatal: {e}")
+        finally:
+            self.cleanup()
+
+    def _capture_loop(self):
+        """Thread que enche o buffer"""
+        while not self.stop_event.is_set():
+            start_time = time.time()
             if self.camera.frame is not None:
-                self.buffer.append(self.camera.frame.copy())
+                with self.buffer_lock:
+                    self.buffer.append(self.camera.frame.copy())
             
             elapsed = time.time() - start_time
-            sleep_time = max(0, self.frame_delay - elapsed)
-            time.sleep(sleep_time)
+            time.sleep(max(0, self.frame_delay - elapsed))
 
-    def save_video(self):
-        """Salva o conteúdo atual do buffer em um arquivo de vídeo na pasta definida."""
-        if len(self.buffer) < self.fps:
-            print("⚠ Buffer ainda carregando... aguarde alguns segundos.")
-            return
-
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        nome_arquivo = f"replay_{timestamp}.mp4"
-        caminho_completo = os.path.join(self.pasta_destino, nome_arquivo)
-        
-        print(f"\n💾 Iniciando gravação ({len(self.buffer)} frames) em: {caminho_completo}...")
-
-        altura, largura, _ = self.buffer[0].shape
-        
-        writer = cv2.VideoWriter(
-            caminho_completo,
-            cv2.VideoWriter_fourcc(*"mp4v"),
-            self.fps,
-            (largura, altura)
-        )
-
-        frames_para_salvar = list(self.buffer)
-        
-        for frame in frames_para_salvar:
-            writer.write(frame)
-
-        writer.release()
-        print("✅ Vídeo salvo com sucesso!\n")
-
-    def run_interface(self):
-        """Loop principal: Mostra a janela e escuta o teclado."""
-        print("\n" + "="*40)
-        print("   SISTEMA DE REPLAY INICIADO")
-        print("   [ G ] -> Salvar Replay (Últimos segundos)")
-        print("   [ Q ] -> Sair")
-        print("="*40 + "\n")
-
-        while True:
-            if self.camera.frame is not None:
-                cv2.imshow("Camera Preview (Pressione G para salvar)", self.camera.frame)
-
-            key = cv2.waitKey(1) & 0xFF
-
-            if key == ord('g'):
-                self.save_video()
+    def _arduino_worker(self):
+        """Thread dedicada a escutar o botão físico via USB"""
+        try:
+            arduino = serial.Serial(self.porta_arduino, 9600, timeout=1)
+            logging.info(f"✅ Arduino conectado na porta {self.porta_arduino}")
             
-            elif key == ord('q'):
-                print("👋 Encerrando sistema...")
-                break
+            while not self.stop_event.is_set():
+                if arduino.in_waiting > 0:
+                    linha = arduino.readline().decode('utf-8').strip()
+                    
+                    if linha == "SAVE":
+                        logging.info("🔴 Botão Físico Pressionado!")
+                        self.trigger_save()
+                
+                time.sleep(0.05)
+
+        except serial.SerialException as e:
+            logging.error(f"❌ Erro no Arduino: {e}")
+            logging.warning("O sistema continuará funcionando pelo Teclado.")
+
+    def trigger_save(self):
+        """Dispara o salvamento em background"""
+        threading.Thread(target=self._save_worker).start()
+
+    def _save_worker(self):
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filepath = os.path.join(self.pasta_destino, f"replay_{timestamp}.mp4")
+
+        with self.buffer_lock:
+            if len(self.buffer) < self.fps:
+                logging.warning("Buffer insuficiente.")
+                return
+            frames = list(self.buffer)
+
+        logging.info(f"💾 Salvando {len(frames)} frames...")
         
+        try:
+            h, w, _ = frames[0].shape
+            writer = cv2.VideoWriter(filepath, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
+            for f in frames: writer.write(f)
+            writer.release()
+            logging.info("✅ Salvo!")
+        except Exception as e:
+            logging.error(f"Erro ao salvar: {e}")
+
+    def _run_interface(self):
+        logging.info("COMANDOS: [G] ou [Botão Físico] para salvar | [Q] Sair")
+        while not self.stop_event.is_set():
+            if self.camera.frame is not None:
+                cv2.imshow("Sistema Replay (Híbrido)", self.camera.frame)
+            
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord('g'):
+                logging.info("⌨ Tecla G pressionada!")
+                self.trigger_save()
+            elif key == ord('q'):
+                self.stop_event.set()
+                break
         cv2.destroyAllWindows()
 
+    def cleanup(self):
+        self.stop_event.set()
+        logging.info("Encerrando...")
+
+def listar_portas():
+    ports = serial.tools.list_ports.comports()
+    print("\nPortas Seriais Disponíveis:")
+    for port, desc, hwid in ports:
+        print(f" -> {port}: {desc}")
+    print("-" * 30)
+
 if __name__ == "__main__":
-    app = Capture(segundos=30, fps=30, pasta="lances")
-    app.start()
+    listar_portas() 
+    
+    PORTA_ARDUINO = None
+    
+    system = CaptureSystem(segundos=10, fps=30, porta_arduino=PORTA_ARDUINO)
+    system.start()
