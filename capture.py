@@ -100,7 +100,7 @@ class CaptureSystem:
         
         try:
             h, w, _ = frames[0].shape
-            writer = cv2.VideoWriter(filepath, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
+            writer = cv2.VideoWriter(filepath, cv2.VideoWriter_fourcc(*"avc1"), self.fps, (w, h))
             for f in frames: writer.write(f)
             writer.release()
             logging.info("✅ Salvo!")
