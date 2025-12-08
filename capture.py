@@ -12,7 +12,7 @@ from cam import Cam
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s', datefmt='%H:%M:%S')
 
 class CaptureSystem:
-    def __init__(self, segundos=30, fps=30, pasta="videos_salvos", porta_arduino=None):
+    def __init__(self, segundos=30, fps=30, pasta="lances", porta_arduino=None):
         self.fps = fps
         self.buffer_len = segundos * fps
         self.pasta_destino = pasta

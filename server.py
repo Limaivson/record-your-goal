@@ -1,11 +1,13 @@
+import asyncio
 import os
-from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi import FastAPI, Request, HTTPException, Header, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List
 import uvicorn
 from video_model import VideoModel
 from utils import ensure_thumbnail, get_creation_time, handle_exception
+from connection_manager import ConnectionManager
 
 app = FastAPI(title="Record your goal")
 
@@ -13,6 +15,8 @@ video_DIR = 'lances'
 thumb_DIR = 'thumbnails'
 chunk_size = 1024 * 1024
 port = 8000
+
+manager = ConnectionManager()
 
 os.makedirs(video_DIR, exist_ok=True)
 os.makedirs(thumb_DIR, exist_ok=True)
@@ -24,6 +28,38 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+async def watch_folder():
+    """Vigia se entraram novos vídeos na pasta e avisa o App"""
+    last_count = len(os.listdir(video_DIR))
+    while True:
+        await asyncio.sleep(2)
+        try:
+            current_files = os.listdir(video_DIR)
+            current_count = len(current_files)
+            
+            if current_count != last_count:
+                print(f"🔄 Mudança detectada! (Antes: {last_count}, Agora: {current_count})")
+                last_count = current_count
+                await manager.broadcast("update_list")
+        except Exception as e:
+            print(f"Erro no watcher: {e}")
+
+@app.on_event("startup")
+async def startup_event():
+    asyncio.create_task(watch_folder())
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    try:
+        while True:
+            await websocket.send_text("connected")
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
+    except Exception as e:
+        print(f"Erro WS: {e}")
+        manager.disconnect(websocket)
 
 @app.get("/api/videos", response_model=List[VideoModel])
 async def list_videos(request: Request):
