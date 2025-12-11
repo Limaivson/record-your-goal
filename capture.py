@@ -121,8 +121,8 @@ class CaptureSystem:
     def _run_interface(self):
         logging.info("COMANDOS: [G] para Gravar | [Q] Sair")
         while not self.stop_event.is_set():
-            if self.camera.frame is not None:
-                cv2.imshow("Sistema Replay", self.camera.frame)
+            # if self.camera.frame is not None:
+                # cv2.imshow("Sistema Replay", self.camera.frame)
             
             key = cv2.waitKey(1) & 0xFF
             if key == ord('g'):
@@ -131,7 +131,7 @@ class CaptureSystem:
             elif key == ord('q'):
                 self.stop_event.set()
                 break
-        cv2.destroyAllWindows()
+        # cv2.destroyAllWindows()
 
     def cleanup(self):
         self.stop_event.set()
