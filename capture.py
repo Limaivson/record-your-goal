@@ -7,6 +7,7 @@ from collections import deque
 from datetime import datetime
 from cam import Cam 
 from video_editor import VideoEditor
+import sys, select
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s', datefmt='%H:%M:%S')
 
@@ -121,17 +122,15 @@ class CaptureSystem:
     def _run_interface(self):
         logging.info("COMANDOS: [G] para Gravar | [Q] Sair")
         while not self.stop_event.is_set():
-            # if self.camera.frame is not None:
-                # cv2.imshow("Sistema Replay", self.camera.frame)
-            
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord('g'):
-                logging.info("🔴 Gatilho acionado!")
-                self.trigger_save()
-            elif key == ord('q'):
-                self.stop_event.set()
-                break
-        # cv2.destroyAllWindows()
+            time.sleep(0.05)
+            if sys.stdin in select.select([sys.stdin], [], [], 0)[0]:
+                key = sys.stdin.read(1)
+                if key.lower() == 'g':
+                    logging.info("🔴 Gatilho acionado!")
+                    self.trigger_save()
+                elif key.lower() == 'q':
+                    self.stop_event.set()
+                    return
 
     def cleanup(self):
         self.stop_event.set()
