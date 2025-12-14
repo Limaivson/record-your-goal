@@ -5,10 +5,11 @@ import time
 
 
 class Cam:
-    def __init__(self):
+    def __init__(self, cam_id=0):
         self.connected = False
         self.cap = None
         self.frame = None
+        self.cam_id = cam_id
 
         # Dados carregados do YAML
         self.user = ''
@@ -30,6 +31,10 @@ class Cam:
         self.subtype = data['subtype']
 
     def rtsp_cam(self):
+        if self.cam_id == 1:
+            self.channel = 1
+        else:
+            self.channel = 2
         rtsp_url = (
             f"rtsp://{self.user}:{self.password}@{self.ip}:{self.port}/"
             f"cam/realmonitor?channel={self.channel}&subtype={self.subtype}"

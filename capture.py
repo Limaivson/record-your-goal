@@ -20,7 +20,8 @@ class CaptureSystem:
         self.buffer_lock = threading.Lock()
         self.buffer = deque(maxlen=self.buffer_len)
         self.stop_event = threading.Event()
-        self.camera = Cam()
+        self.camera_1 = Cam()
+        self.camera_2 = Cam()
         self.frame_delay = 1.0 / self.fps
 
         os.makedirs(self.pasta_destino, exist_ok=True)
@@ -30,12 +31,14 @@ class CaptureSystem:
     def start(self):
         try:
             logging.info("Iniciando sistema...")
-            self.camera.connect()
-            
-            while self.camera.frame is None:
+            self.camera_1.connect()
+            self.camera_2.connect()
+
+            while self.camera_1.frame is None or self.camera_2.frame is None:
                 time.sleep(0.1)
 
-            threading.Thread(target=self._capture_loop, daemon=True).start()
+            threading.Thread(target=self._capture_loop, daemon=True, args=1).start()
+            threading.Thread(target=self._capture_loop, daemon=True, args=2).start()
             
             self._run_interface()
 
@@ -44,11 +47,17 @@ class CaptureSystem:
         finally:
             self.cleanup()
 
-    def _capture_loop(self):
+    def _capture_loop(self, cam: int):
         while not self.stop_event.is_set():
             start_time = time.time()
-            if self.camera.frame is not None:
-                frame_otimizado = cv2.resize(self.camera.frame, (1280, 720), interpolation=cv2.INTER_NEAREST)
+            
+            if cam == 1:
+                camera = self.camera_1
+            else:
+                camera = self.camera_2
+
+            if camera.frame is not None:
+                frame_otimizado = cv2.resize(camera.frame, (854, 480), interpolation=cv2.INTER_NEAREST)
                 
                 with self.buffer_lock:
                     self.buffer.append(frame_otimizado)
