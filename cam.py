@@ -14,10 +14,10 @@ class Cam:
         # Dados carregados do YAML
         self.user = ''
         self.password = ''
-        self.ip = ''
+        self.ip_cam_1 = ''
+        self.ip_cam_2 = ''
         self.port = ''
-        self.channel = ''
-        self.subtype = ''
+        self.resolution = ''
 
     def get_data(self):
         with open('cam_config.yaml', 'r') as load:
@@ -25,20 +25,22 @@ class Cam:
 
         self.user = data['user']
         self.password = data['password']
-        self.ip = data['ip']
+        self.ip_cam_1 = data['ip_cam_1']
+        self.ip_cam_2 = data['ip_cam_2']
         self.port = data['port']
-        self.channel = data['channel']
-        self.subtype = data['subtype']
+        self.resolution = [data['width'], data['height']]
 
     def rtsp_cam(self):
         if self.cam_id == 1:
-            self.channel = 1
-        else:
-            self.channel = 2
-        rtsp_url = (
-            f"rtsp://{self.user}:{self.password}@{self.ip}:{self.port}/"
-            f"cam/realmonitor?channel={self.channel}&subtype={self.subtype}"
+            rtsp_url = (
+            f"rtsp://{self.user}:{self.password}@{self.ip_cam_1}:{self.port}/"
+            f"Stream/Channels/101"
         )
+        else:
+            rtsp_url = (
+                f"rtsp://{self.user}:{self.password}@{self.ip_cam_2}:{self.port}/"
+                f"Stream/Channels/101"
+            )
 
         print(f"URL RTSP: {rtsp_url}")
         self.cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)

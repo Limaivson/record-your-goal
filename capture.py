@@ -24,7 +24,9 @@ class CaptureSystem:
         self.buffer_len = segundos * fps
         self.pasta_destino = pasta
         self.frame_delay = 1.0 / self.fps
-        
+        self.width = ''
+        self.height = ''
+
         self.lock1 = threading.Lock()
         self.buffer1 = deque(maxlen=self.buffer_len)
         
@@ -41,7 +43,7 @@ class CaptureSystem:
             self.camera_2 = None
 
         try:
-            self.arduino = serial.Serial('COM3', 9600, timeout=1)
+            self.arduino = serial.Serial('/dev/ttyUSB0', 9600, timeout=1)
             logging.info("🔌 Arduino conectado com sucesso.")
         except Exception as e:
             logging.error(f"❌ Arduino não encontrado: {e}")
@@ -98,7 +100,9 @@ class CaptureSystem:
     def _capture_loop(self, cam_id: int):
         """Loop de captura específico para cada câmera"""
         logging.info(f"📸 Captura iniciada para Camera {cam_id}")
-        
+        self.width = self.camera_1.resolution[0]
+        self.height = self.camera_2.resolution[1]
+
         while not self.stop_event.is_set():
             start_time = time.time()
             
@@ -112,7 +116,7 @@ class CaptureSystem:
                 lock_alvo = self.lock2
 
             if cam_obj and cam_obj.frame is not None:
-                frame_otimizado = cv2.resize(cam_obj.frame, (854, 480), interpolation=cv2.INTER_NEAREST)
+                frame_otimizado = cv2.resize(cam_obj.frame, (1080, 720), interpolation=cv2.INTER_NEAREST)
                 
                 with lock_alvo:
                     buffer_alvo.append(frame_otimizado)
@@ -200,33 +204,51 @@ class CaptureSystem:
 
     def _run_interface(self):
         logging.info("------------------------------------------------")
-        logging.info("COMANDOS: [G]ravar (Manual) | [Q] Sair")
+        logging.info("SISTEMA RODANDO")
+        logging.info("Aguardando gatilho...")
         logging.info("------------------------------------------------")
         
         while not self.stop_event.is_set():
             try:
                 if os.path.exists("trigger.signal"):
-                    os.remove("trigger.signal")
-                    self.trigger_save()
+                    try:
+                        os.remove("trigger.signal")
+                        logging.info("📂 Gatilho detectado!")
+                        self.trigger_save()
+                    except OSError:
+                        pass
 
-                cmd = input()
-                if cmd.strip().lower() == 'g':
-                    self.trigger_save()
-                elif cmd.strip().lower() == 'q':
-                    logging.info("Encerrando...")
-                    self.stop_event.set()
-            except (EOFError, KeyboardInterrupt):
+                time.sleep(0.5)
+
+            except KeyboardInterrupt:
+                logging.info("Sinal de interrupção recebido.")
                 self.stop_event.set()
-            except Exception:
+            except Exception as e:
+                logging.error(f"Erro no loop principal: {e}")
+                time.sleep(1)
+
+    def cleanup(self):
+        logging.info("Limpando recursos...")
+        self.stop_event.set()
+        
+        if self.arduino and self.arduino.is_open:
+            try:
+                self.arduino.close()
+                logging.info("🔌 Porta Serial fechada.")
+            except:
                 pass
+
+        try:
+            cv2.destroyAllWindows()
+        except Exception:
+            pass
 
     def cleanup(self):
         self.stop_event.set()
         if self.arduino and self.arduino.is_open:
             self.arduino.close()
             logging.info("🔌 Porta Serial fechada.")
-        cv2.destroyAllWindows()
 
 if __name__ == "__main__":
-    system = CaptureSystem(segundos=30, fps=30)
+    system = CaptureSystem(segundos=20, fps=30)
     system.start()
