@@ -5,18 +5,19 @@ import time
 
 
 class Cam:
-    def __init__(self):
+    def __init__(self, cam_id=0):
         self.connected = False
         self.cap = None
         self.frame = None
+        self.cam_id = cam_id
 
         # Dados carregados do YAML
         self.user = ''
         self.password = ''
-        self.ip = ''
+        self.ip_cam_1 = ''
+        self.ip_cam_2 = ''
         self.port = ''
-        self.channel = ''
-        self.subtype = ''
+        self.resolution = ''
 
     def get_data(self):
         with open('cam_config.yaml', 'r') as load:
@@ -24,16 +25,22 @@ class Cam:
 
         self.user = data['user']
         self.password = data['password']
-        self.ip = data['ip']
+        self.ip_cam_1 = data['ip_cam_1']
+        self.ip_cam_2 = data['ip_cam_2']
         self.port = data['port']
-        self.channel = data['channel']
-        self.subtype = data['subtype']
+        self.resolution = [data['width'], data['height']]
 
     def rtsp_cam(self):
-        rtsp_url = (
-            f"rtsp://{self.user}:{self.password}@{self.ip}:{self.port}/"
-            f"cam/realmonitor?channel={self.channel}&subtype={self.subtype}"
+        if self.cam_id == 1:
+            rtsp_url = (
+            f"rtsp://{self.user}:{self.password}@{self.ip_cam_1}:{self.port}/"
+            f"Stream/Channels/101"
         )
+        else:
+            rtsp_url = (
+                f"rtsp://{self.user}:{self.password}@{self.ip_cam_2}:{self.port}/"
+                f"Stream/Channels/101"
+            )
 
         print(f"URL RTSP: {rtsp_url}")
         self.cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
