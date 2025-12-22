@@ -124,14 +124,22 @@ Existem 2 formas configuradas neste projeto:
 Se o sistema estiver instalado como serviço, use estes comandos:
 
 - Para reiniciar o sistema de captura:
-	- sudo systemctl restart record-capture.service
+```
+sudo systemctl restart record-capture.service
+```
 
 - Para reiniciar o sistema do servidor:
-	- sudo systemctl restart record-server.service
+```
+sudo systemctl restart record-server.service
+```
 
 - Para reinicar ambos:
-	- sudo systemctl restart record-capture.service record-server.service
-
+```
+sudo systemctl restart record-capture.service record-server.service
+```
 - Para ver status:
-	- sudo journalctl -u record-capture.service -f
-	- sudo journalctl -u record-server.service -f
+```
+sudo journalctl -u record-capture.service -f
+sudo journalctl -u record-server.service -f
+```
+	
