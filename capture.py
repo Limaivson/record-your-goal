@@ -116,7 +116,7 @@ class CaptureSystem:
                 lock_alvo = self.lock2
 
             if cam_obj and cam_obj.frame is not None:
-                frame_otimizado = cv2.resize(cam_obj.frame, (1080, 720), interpolation=cv2.INTER_NEAREST)
+                frame_otimizado = cv2.resize(cam_obj.frame, (self.width, self.height), interpolation=cv2.INTER_NEAREST)
                 
                 with lock_alvo:
                     buffer_alvo.append(frame_otimizado)
