@@ -747,20 +747,26 @@ async def startup_event():
     clean_old_videos()
 
     async def watch_folder():
-        try:
-            last_count = len(os.listdir(VIDEO_DIR))
-        except Exception:
-            last_count = 0
+        def _snapshot():
+            try:
+                return {
+                    f
+                    for f in os.listdir(VIDEO_DIR)
+                    if (f.endswith(".mp4") or f.endswith(".webm"))
+                    and not f.endswith("_tmp.mp4")
+                }
+            except Exception:
+                return set()
+
+        last_files = _snapshot()
 
         while True:
             await asyncio.sleep(2)
-            try:
-                current = len(os.listdir(VIDEO_DIR))
-                if current != last_count:
-                    last_count = current
-                    await manager.broadcast("update_list")
-            except Exception:
-                pass
+            current_files = _snapshot()
+            if current_files != last_files:
+                last_files = current_files
+                await asyncio.sleep(0.5)
+                await manager.broadcast("update_list")
 
     asyncio.create_task(watch_folder())
 
