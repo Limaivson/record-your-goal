@@ -174,6 +174,48 @@ class GroupModel(BaseModel):
 _FILENAME_RE = re.compile(r"^replay_(\d{8}_\d{6})(?:_(.+))?$")
 
 
+def _parse_group_window(group: Dict) -> Optional[tuple]:
+    date_str = group.get("date")
+    start_str = group.get("start_time")
+    end_str = group.get("end_time")
+    if not (date_str and start_str and end_str):
+        return None
+    try:
+        start_ts = datetime.strptime(f"{date_str} {start_str}", "%Y-%m-%d %H:%M").timestamp()
+        end_ts = datetime.strptime(f"{date_str} {end_str}", "%Y-%m-%d %H:%M").timestamp()
+        if end_ts <= start_ts:
+            end_ts += 86400
+        return (start_ts, end_ts)
+    except ValueError:
+        return None
+
+
+def _auto_assign_ungrouped_videos(store: Dict) -> bool:
+    """Associa automaticamente vídeos sem grupo que estejam dentro do horário de algum grupo."""
+    windows = []
+    for gid, g in store.get("groups", {}).items():
+        w = _parse_group_window(g)
+        if w:
+            windows.append((gid, w[0], w[1]))
+    if not windows or not os.path.exists(VIDEO_DIR):
+        return False
+
+    changed = False
+    for f in os.listdir(VIDEO_DIR):
+        if not (f.endswith(".mp4") or f.endswith(".webm")) or f.endswith("_tmp.mp4"):
+            continue
+        meta = store["videos"].get(f, {})
+        if meta.get("group_id") and meta.get("group_id") in store["groups"]:
+            continue
+        created_ts, _ = parse_video_info(f, os.path.join(VIDEO_DIR, f))
+        for gid, start_ts, end_ts in windows:
+            if start_ts <= created_ts <= end_ts:
+                store["videos"].setdefault(f, {})["group_id"] = gid
+                changed = True
+                break
+    return changed
+
+
 def clean_old_videos():
     print("🧹 Verificando vídeos antigos para limpeza...")
     now = time.time()
@@ -332,6 +374,8 @@ async def list_videos(
     videos = []
     base_url = str(request.base_url).rstrip("/")
     store = _load_store()
+    if _auto_assign_ungrouped_videos(store):
+        _save_store(store)
     videos_meta = store.get("videos", {})
     groups_meta = store.get("groups", {})
 
@@ -532,6 +576,8 @@ async def delete_banner(name: str):
 @app.get("/api/groups", response_model=List[GroupModel])
 async def list_groups():
     store = _load_store()
+    if _auto_assign_ungrouped_videos(store):
+        _save_store(store)
     groups = store.get("groups", {})
     videos_meta = store.get("videos", {})
 
@@ -645,17 +691,10 @@ async def auto_match_group(group_id: str):
     if not group:
         raise HTTPException(404, "Grupo não encontrado")
 
-    date_str = group.get("date")
-    start_str = group.get("start_time")
-    end_str = group.get("end_time")
-    if not (date_str and start_str and end_str):
-        raise HTTPException(400, "Defina data, hora inicial e hora final no grupo para auto-agrupar.")
-
-    try:
-        start_ts = datetime.strptime(f"{date_str} {start_str}", "%Y-%m-%d %H:%M").timestamp()
-        end_ts = datetime.strptime(f"{date_str} {end_str}", "%Y-%m-%d %H:%M").timestamp()
-    except ValueError:
-        raise HTTPException(400, "Formato inválido. Use YYYY-MM-DD e HH:MM.")
+    window = _parse_group_window(group)
+    if not window:
+        raise HTTPException(400, "Defina data (YYYY-MM-DD), hora inicial e final (HH:MM) no grupo.")
+    start_ts, end_ts = window
 
     matched = 0
     for f in os.listdir(VIDEO_DIR):
