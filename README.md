@@ -21,7 +21,9 @@ git clone https://github.com/seu-usuario/record-your-goal.git
 cd record-your-goal
 
 # Instalar as bibliotecas necessárias
-pip install fastapi uvicorn pydantic opencv-python PyYAML pyserial
+pip install fastapi uvicorn pydantic PyYAML pyserial
+# Opcional (apenas se for usar botões direto nos pinos GPIO da Raspberry Pi):
+# pip install gpiozero
 ```
 
 **🌐 Passo 2:** Configurando o acesso remoto (Tailscale):
@@ -55,36 +57,19 @@ Pronto! O computador agora tem um "IP do Tailscale" (ex: 100.x.y.z). Use esse n�
 ssh ils3@ip do tailscale
 ```
 
-**⚙️ Passo 3:** Configurando suas câmeras
-Você precisa dizer ao sistema onde estão suas câmeras.
+**⚙️ Passo 3:** Configurando câmeras, tempo de gravação e botões
+Todas as configurações agora ficam no arquivo **`config.yaml`**:
 
-Abra o arquivo **cam_config.yaml**, caso não exista **crie** o arquivo.
-```
-touch cam_config.yaml # comando para criar o arquivo
-nano cam_config.yaml # comando para editar o arquivo
+```bash
+nano config.yaml
 ```
 
-Edite os campos:
-
-- **user/password:** Usuário e senha da sua **câmera**.
-
-- **ip_cam_1 / ip_cam_2:** O endereço IP de cada **câmera** na sua rede local.
-
-- **width/height:** Coloque 1280 e 720 para qualidade HD.
-
-**Exemplo de arquivo:**
-``` bash
-user: admin
-password: 1234
-ip_cam_1: 192.168.0.1
-ip_cam_2: 192.168.0.2
-port: 554
-width: 1080
-height: 720
-# resolucao_exemplo: 1920x1080 width x height
-# resolucao_exemplo: 1280x720 width x height
-# resolucao_exemplo: 720x480 width x height
-```
+Nele você pode definir:
+- **`recording.duration_seconds`**: quantos segundos do buffer circular serão salvos (ex: `60`).
+- **`recording.buffer_dir`**: padrão `/dev/shm/record_your_goal` (usa a RAM comprimida do Linux/Raspberry Pi com FFmpeg `-c:v copy`, evitando desgaste do cartão SD e consumindo pouquíssima memória).
+- **`camera_count` e `cameras`**: quantidade de câmeras, IP, porta, usuário/senha, caminho RTSP e resolução individual (`width` / `height`) de cada câmera.
+- **`triggers.button_count` e `triggers.buttons`**: quantidade de botões, suporte a Arduino (`type: "serial"`) ou GPIO da Raspberry Pi (`type: "gpio"`), quais câmeras cada botão dispara e `cooldown_seconds`.
+- **`server`**: porta, host e tamanho de chunk para streaming.
 
 
 **🎨 Passo 4:** Colocando sua marca

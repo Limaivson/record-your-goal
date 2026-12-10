@@ -1,191 +1,185 @@
-import cv2
-import time
+import logging
 import os
 import threading
-import logging
-import gc
-from collections import deque
+import time
 from datetime import datetime
-import serial
+from typing import Any, Dict, List, Optional
+
+from cam import Cam
+from config_loader import DEFAULT_CONFIG_PATH, load_config
 
 try:
-    from cam import Cam 
+    import serial
+except ImportError:
+    serial = None
+
+try:
+    from gpiozero import Button as GpioButton
+except ImportError:
+    GpioButton = None
+
+try:
     from video_editor import VideoEditor
 except ImportError:
-    logging.warning("⚠ Arquivos 'cam.py' ou 'video_editor.py' não encontrados. Usando modo simulação/básico.")
-    Cam = None
     VideoEditor = None
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s', datefmt='%H:%M:%S')
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    datefmt="%H:%M:%S",
+)
+
 
 class CaptureSystem:
-    def __init__(self, segundos=30, fps=30, pasta="lances"):
-        self.fps = fps
-        self.buffer_len = segundos * fps
-        self.pasta_destino = pasta
-        self.frame_delay = 1.0 / self.fps
-        self.width = ''
-        self.height = ''
+    def __init__(self, config_path: str = DEFAULT_CONFIG_PATH):
+        self.config = load_config(config_path)
+        self.rec_cfg = self.config["recording"]
+        self.trig_cfg = self.config["triggers"]
 
-        self.lock1 = threading.Lock()
-        self.buffer1 = deque(maxlen=self.buffer_len)
-        
-        self.lock2 = threading.Lock()
-        self.buffer2 = deque(maxlen=self.buffer_len)
-        
+        self.pasta_destino: str = self.rec_cfg["output_dir"]
+        self.thumbs_dir: str = self.rec_cfg["thumbnails_dir"]
+        self.assets_dir: str = self.rec_cfg["assets_dir"]
+        self.enable_editing: bool = bool(self.rec_cfg["enable_editing"])
+        self.signal_file: str = self.trig_cfg["signal_file"]
+
         self.stop_event = threading.Event()
-
-        if Cam:
-            self.camera_1 = Cam(cam_id=1)
-            self.camera_2 = Cam(cam_id=2)
-        else:
-            self.camera_1 = None
-            self.camera_2 = None
-
-        try:
-            self.arduino = serial.Serial('/dev/ttyUSB0', 9600, timeout=1)
-            logging.info("🔌 Arduino conectado com sucesso.")
-        except Exception as e:
-            logging.error(f"❌ Arduino não encontrado: {e}")
-            self.arduino = None
+        self._save_lock = threading.Lock()
+        self._button_last_trigger: Dict[int, float] = {}
 
         os.makedirs(self.pasta_destino, exist_ok=True)
-        os.makedirs("thumbnails", exist_ok=True)
-        os.makedirs("assets", exist_ok=True) 
+        os.makedirs(self.thumbs_dir, exist_ok=True)
+        os.makedirs(self.assets_dir, exist_ok=True)
 
-    def start(self):
+        self.cameras: Dict[int, Cam] = {}
+        for cam_cfg in self.config["active_cameras"]:
+            cam = Cam(cam_cfg, self.rec_cfg)
+            self.cameras[cam.id] = cam
+
+        self.buttons: List[Dict[str, Any]] = self.trig_cfg["active_buttons"]
+        self.arduino = None
+        self.gpio_buttons: List[Any] = []
+
+    def start(self) -> None:
         try:
             logging.info("Iniciando sistema...")
-            
-            if self.camera_1: self.camera_1.connect()
-            if self.camera_2: self.camera_2.connect()
+            if not self.cameras:
+                logging.warning("⚠ Nenhuma câmera ativa configurada em config.yaml!")
 
-            if self.camera_1 and self.camera_2:
-                while self.camera_1.frame is None or self.camera_2.frame is None:
-                    time.sleep(0.1)
-                    if self.stop_event.is_set(): return
+            for cam in self.cameras.values():
+                cam.connect()
 
-            threading.Thread(target=self._capture_loop, daemon=True, args=(1,)).start()
-            threading.Thread(target=self._capture_loop, daemon=True, args=(2,)).start()
-            
-            if self.arduino:
-                threading.Thread(target=self._arduino_loop, daemon=True).start()
-            
+            self._setup_triggers()
             self._run_interface()
-
         except Exception as e:
             logging.critical(f"Erro fatal: {e}")
         finally:
             self.cleanup()
 
-    def _arduino_loop(self):
-        """Monitora a porta serial esperando o comando 'G'"""
-        logging.info("👂 Monitorando botão do Arduino...")
+    def _setup_triggers(self) -> None:
+        serial_buttons = [b for b in self.buttons if b.get("type") == "serial"]
+        serial_cfg = self.trig_cfg.get("serial", {})
+
+        if serial_buttons and serial_cfg.get("enabled", True):
+            if serial is None:
+                logging.warning("⚠ Biblioteca 'pyserial' não instalada; botões seriais desativados.")
+            else:
+                port = serial_cfg.get("port", "/dev/ttyUSB0")
+                baud = int(serial_cfg.get("baudrate", 9600))
+                try:
+                    self.arduino = serial.Serial(port, baud, timeout=1)
+                    logging.info(f"🔌 Serial conectada em {port} ({baud} baud).")
+                    threading.Thread(
+                        target=self._arduino_loop,
+                        args=(serial_buttons,),
+                        daemon=True,
+                        name="serial-trigger",
+                    ).start()
+                except Exception as e:
+                    logging.error(f"❌ Serial ({port}) não encontrada: {e}")
+
+        gpio_buttons_cfg = [b for b in self.buttons if b.get("type") == "gpio"]
+        if gpio_buttons_cfg:
+            if GpioButton is None:
+                logging.warning("⚠ Biblioteca 'gpiozero' não disponível; botões GPIO desativados.")
+            else:
+                for btn_cfg in gpio_buttons_cfg:
+                    pin = int(btn_cfg["gpio_pin"])
+                    btn_obj = GpioButton(pin, pull_up=True, bounce_time=0.1)
+                    btn_obj.when_pressed = lambda cfg=btn_cfg: self._handle_button_press(cfg)
+                    self.gpio_buttons.append(btn_obj)
+                    logging.info(f"🔘 Botão GPIO '{btn_cfg.get('name', pin)}' pronto no pino {pin}.")
+
+    def _arduino_loop(self, serial_buttons: List[Dict[str, Any]]) -> None:
+        """Monitora a porta serial para os comandos configurados nos botões."""
+        cmd_map = {
+            str(b.get("serial_command", "G")).strip().upper(): b
+            for b in serial_buttons
+        }
+        logging.info(f"👂 Monitorando comandos seriais: {list(cmd_map.keys())}")
+
         while not self.stop_event.is_set():
             try:
                 if self.arduino and self.arduino.in_waiting > 0:
-                    try:
-                        cmd = self.arduino.readline().decode('utf-8', errors='ignore').strip()
-                        if cmd.upper() == 'G':
-                            logging.info("🔘 Botão Arduino Pressionado!")
-                            self.trigger_save()
-                            time.sleep(2)
-                    except UnicodeDecodeError:
-                        pass
+                    cmd = self.arduino.readline().decode("utf-8", errors="ignore").strip().upper()
+                    if cmd in cmd_map:
+                        self._handle_button_press(cmd_map[cmd])
                 time.sleep(0.05)
             except Exception as e:
                 logging.error(f"Erro Serial: {e}")
                 time.sleep(1)
 
-    def _capture_loop(self, cam_id: int):
-        """Loop de captura específico para cada câmera"""
-        logging.info(f"📸 Captura iniciada para Camera {cam_id}")
-        self.width = self.camera_1.resolution[0]
-        self.height = self.camera_2.resolution[1]
+    def _handle_button_press(self, btn_cfg: Dict[str, Any]) -> None:
+        btn_id = int(btn_cfg.get("id", 0))
+        cooldown = float(btn_cfg.get("cooldown_seconds", 2.0))
+        now = time.time()
 
-        while not self.stop_event.is_set():
-            start_time = time.time()
-            
-            if cam_id == 1:
-                cam_obj = self.camera_1
-                buffer_alvo = self.buffer1
-                lock_alvo = self.lock1
-            else:
-                cam_obj = self.camera_2
-                buffer_alvo = self.buffer2
-                lock_alvo = self.lock2
+        last_time = self._button_last_trigger.get(btn_id, 0.0)
+        if now - last_time < cooldown:
+            return
 
-            if cam_obj and cam_obj.frame is not None:
-                frame_otimizado = cv2.resize(cam_obj.frame, (self.width, self.height), interpolation=cv2.INTER_NEAREST)
-                
-                with lock_alvo:
-                    buffer_alvo.append(frame_otimizado)
-            
-            elapsed = time.time() - start_time
-            time.sleep(max(0, self.frame_delay - elapsed))
+        self._button_last_trigger[btn_id] = now
+        name = btn_cfg.get("name", f"Botão {btn_id}")
+        target_cams = btn_cfg.get("cameras") or list(self.cameras.keys())
+        logging.info(f"🔘 [{name}] acionado! Câmeras alvo: {target_cams}")
+        self.trigger_save(camera_ids=target_cams)
 
-    def trigger_save(self):
-        logging.info("🎬 Gatilho recebido! Iniciando salvamento...")
-        threading.Thread(target=self._save_worker).start()
+    def trigger_save(self, camera_ids: Optional[List[int]] = None) -> None:
+        target_ids = camera_ids if camera_ids else list(self.cameras.keys())
+        logging.info(f"🎬 Gatilho recebido! Salvando câmeras: {target_ids}")
+        threading.Thread(
+            target=self._save_worker, args=(target_ids,), daemon=True
+        ).start()
 
-    def _save_worker(self):
-        """Salva os vídeos das duas câmeras separadamente"""
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        
-        logging.info("🔒 Copiando buffers da memória...")
-        with self.lock1:
-            frames_cam1 = list(self.buffer1)
-        with self.lock2:
-            frames_cam2 = list(self.buffer2)
-            
-        logging.info(f"💾 Processando: CAM1({len(frames_cam1)} frames) | CAM2({len(frames_cam2)} frames)")
+    def _save_worker(self, camera_ids: List[int]) -> None:
+        with self._save_lock:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            for cam_id in camera_ids:
+                cam = self.cameras.get(int(cam_id))
+                if not cam:
+                    logging.warning(f"⚠ Câmera ID {cam_id} não encontrada ou desativada.")
+                    continue
 
-        tarefas = [
-            (frames_cam1, "_CAM1"),
-            (frames_cam2, "_CAM2")
-        ]
+                sufixo = f"_{cam.name}"
+                nome_arquivo = f"replay_{timestamp}{sufixo}.mp4"
+                filepath = os.path.join(self.pasta_destino, nome_arquivo)
+                thumb_path = os.path.join(
+                    self.thumbs_dir, f"replay_{timestamp}{sufixo}.jpg"
+                )
 
-        for frames, sufixo in tarefas:
-            if not frames:
-                continue
+                ok = cam.save_clip(filepath, thumb_path=thumb_path)
+                if ok:
+                    logging.info(f"✅ Arquivo salvo: {filepath}")
+                    if self.enable_editing and VideoEditor:
+                        self._processar_edicao(filepath)
 
-            nome_arquivo = f"replay_{timestamp}{sufixo}.mp4"
-            filepath = os.path.join(self.pasta_destino, nome_arquivo)
+            logging.info("🏁 Processo de salvamento concluído.")
 
-            try:
-                h, w, _ = frames[0].shape
-                writer = cv2.VideoWriter(filepath, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (w, h))
-                
-                for f in frames:
-                    writer.write(f)
-                writer.release()
-                
-                logging.info(f"✅ Arquivo salvo: {filepath}")
-
-                thumb_path = os.path.join("thumbnails", f"replay_{timestamp}{sufixo}.jpg")
-                frame_capa = frames[-1]
-                ratio = 320 / float(w)
-                dim = (320, int(h * ratio))
-                resized = cv2.resize(frame_capa, dim, interpolation=cv2.INTER_AREA)
-                cv2.imwrite(thumb_path, resized)
-
-                # if VideoEditor:
-                #     self._processar_edicao(filepath)
-
-            except Exception as e:
-                logging.error(f"Erro ao salvar {sufixo}: {e}")
-
-        del frames_cam1
-        del frames_cam2
-        gc.collect()
-        logging.info("🏁 Processo de salvamento concluído.")
-
-    def _processar_edicao(self, filepath):
-        """Tenta aplicar overlay e música se a classe VideoEditor existir"""
+    def _processar_edicao(self, filepath: str) -> None:
+        """Aplica overlay e música se habilitado em config.yaml."""
         try:
-            editor = VideoEditor()
-            banner_path = os.path.join("assets", "banner.png")
-            music_path = os.path.join("assets", "music.mp3")
+            editor = VideoEditor(ffmpeg_path=self.rec_cfg.get("ffmpeg_path"))
+            banner_path = os.path.join(self.assets_dir, "banner.png")
+            music_path = os.path.join(self.assets_dir, "music.mp3")
             temp_output = filepath.replace(".mp4", "_final.mp4")
 
             if os.path.exists(banner_path) or os.path.exists(music_path):
@@ -193,33 +187,35 @@ class CaptureSystem:
                     input_video=filepath,
                     output_video=temp_output,
                     overlay_img=banner_path if os.path.exists(banner_path) else None,
-                    music_audio=music_path if os.path.exists(music_path) else None
+                    music_audio=music_path if os.path.exists(music_path) else None,
                 )
-                
+
                 if os.path.exists(temp_output) and os.path.getsize(temp_output) > 0:
                     os.remove(filepath)
                     os.rename(temp_output, filepath)
         except Exception as e:
             logging.warning(f"Falha na edição automática: {e}")
 
-    def _run_interface(self):
+    def _run_interface(self) -> None:
         logging.info("------------------------------------------------")
-        logging.info("SISTEMA RODANDO")
-        logging.info("Aguardando gatilho...")
+        logging.info(
+            f"SISTEMA RODANDO | {len(self.cameras)} câmera(s) | "
+            f"{self.rec_cfg['duration_seconds']}s de buffer | {len(self.buttons)} botão(ões)"
+        )
+        logging.info(f"Aguardando gatilho (ou arquivo '{self.signal_file}')...")
         logging.info("------------------------------------------------")
-        
+
         while not self.stop_event.is_set():
             try:
-                if os.path.exists("trigger.signal"):
+                if os.path.exists(self.signal_file):
                     try:
-                        os.remove("trigger.signal")
-                        logging.info("📂 Gatilho detectado!")
+                        os.remove(self.signal_file)
+                        logging.info("📂 Gatilho por arquivo detectado!")
                         self.trigger_save()
                     except OSError:
                         pass
 
                 time.sleep(0.5)
-
             except KeyboardInterrupt:
                 logging.info("Sinal de interrupção recebido.")
                 self.stop_event.set()
@@ -227,28 +223,27 @@ class CaptureSystem:
                 logging.error(f"Erro no loop principal: {e}")
                 time.sleep(1)
 
-    def cleanup(self):
+    def cleanup(self) -> None:
         logging.info("Limpando recursos...")
         self.stop_event.set()
-        
+
+        for cam in self.cameras.values():
+            cam.stop()
+
         if self.arduino and self.arduino.is_open:
             try:
                 self.arduino.close()
                 logging.info("🔌 Porta Serial fechada.")
-            except:
+            except Exception:
                 pass
 
-        try:
-            cv2.destroyAllWindows()
-        except Exception:
-            pass
+        for btn in self.gpio_buttons:
+            try:
+                btn.close()
+            except Exception:
+                pass
 
-    def cleanup(self):
-        self.stop_event.set()
-        if self.arduino and self.arduino.is_open:
-            self.arduino.close()
-            logging.info("🔌 Porta Serial fechada.")
 
 if __name__ == "__main__":
-    system = CaptureSystem(segundos=20, fps=30)
+    system = CaptureSystem()
     system.start()

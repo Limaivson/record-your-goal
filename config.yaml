@@ -1,0 +1,127 @@
+# ==============================================================================
+# Record Your Goal - Configuração Principal
+# ==============================================================================
+
+recording:
+  # Quantidade de tempo (em segundos) que será salva ao apertar o botão.
+  # Com FFmpeg (-c:v copy) em /dev/shm, 60s de 2 câmeras H.264 ocupam ~30-60 MB de RAM.
+  duration_seconds: 60
+
+  # Duração de cada segmento do buffer circular (em segundos).
+  # Valores menores (2-3s) dão mais precisão no tempo final; maiores reduzem I/O.
+  segment_duration: 2
+
+  # Diretório do buffer circular:
+  # - Na Raspberry Pi / Linux, "/dev/shm/record_your_goal" usa RAM (comprimida) e
+  #   evita desgaste do cartão SD.
+  # - Se quiser gravar horas de buffer em um SSD/Pendrive USB, aponte para lá.
+  # - No Windows ou se não existir, cai automaticamente na pasta temporária do sistema.
+  buffer_dir: "/dev/shm/record_your_goal"
+
+  # Pastas de saída
+  output_dir: "lances"
+  thumbnails_dir: "thumbnails"
+  assets_dir: "assets"
+
+  # Quantos dias manter os vídeos salvos antes da limpeza automática
+  retention_days: 30
+
+  # Aplicar banner.png e music.mp3 automaticamente após salvar (usa mais CPU no Pi)
+  enable_editing: false
+
+  # Se false (recomendado para Raspberry Pi 4B), usa "-c:v copy" no salvamento
+  # (quase 0% de CPU). Se true, re-codifica para a resolução width x height da câmera.
+  resize_during_save: false
+
+  # Caminho do executável ffmpeg (deixe "ffmpeg" se estiver no PATH)
+  ffmpeg_path: "ffmpeg"
+
+# ------------------------------------------------------------------------------
+# Câmeras IP (RTSP)
+# ------------------------------------------------------------------------------
+# Quantidade de câmeras ativas (lê as primeiras N câmeras habilitadas da lista abaixo;
+# deixe null para usar todas as habilitadas).
+camera_count: 2
+
+cameras:
+  - id: 1
+    name: "CAM1"
+    enabled: true
+    ip: "192.168.0.101"
+    port: 554
+    user: "admin"
+    password: "1234"
+    # Caminho RTSP (ex: Intelbras/Hikvision: "Stream/Channels/101" ou "Stream/Channels/102")
+    stream_path: "Stream/Channels/101"
+    # Resolução individual desta câmera
+    width: 1280
+    height: 720
+    fps: 30
+    rtsp_transport: "tcp"
+    # "copy" = sem decodificar (quase 0% CPU/RAM, ideal para Pi 4B)
+    # "transcode" = redimensiona na captura para width x height (usa mais CPU)
+    capture_mode: "copy"
+
+  - id: 2
+    name: "CAM2"
+    enabled: true
+    ip: "192.168.0.102"
+    port: 554
+    user: "admin"
+    password: "1234"
+    stream_path: "Stream/Channels/101"
+    width: 1280
+    height: 720
+    fps: 30
+    rtsp_transport: "tcp"
+    capture_mode: "copy"
+
+# ------------------------------------------------------------------------------
+# Botões / Gatilhos
+# ------------------------------------------------------------------------------
+triggers:
+  # Quantidade de botões físicos configurados (lê os primeiros N da lista;
+  # deixe null para usar todos os habilitados).
+  button_count: 1
+
+  # Arquivo de gatilho manual (ex: `touch trigger.signal`)
+  signal_file: "trigger.signal"
+
+  # Configuração da porta serial do Arduino (se algum botão usar type: "serial")
+  serial:
+    enabled: true
+    port: "/dev/ttyUSB0"
+    baudrate: 9600
+
+  buttons:
+    - id: 1
+      name: "Botão Principal"
+      enabled: true
+      # Tipos suportados: "serial" (Arduino), "gpio" (pino Raspberry Pi)
+      type: "serial"
+      # Para type: "serial", comando enviado pelo Arduino (ex: "G", "B1")
+      serial_command: "G"
+      # Para type: "gpio", número do pino BCM na Raspberry Pi (ex: 17)
+      gpio_pin: 17
+      # Quais IDs de câmera este botão salva (lista vazia [] = todas as câmeras)
+      cameras: [1, 2]
+      # Tempo mínimo entre acionamentos (evita clique duplo)
+      cooldown_seconds: 2.0
+
+    # Exemplo de segundo botão (ex: gol do outro lado da quadra):
+    # - id: 2
+    #   name: "Botão Gol B"
+    #   enabled: true
+    #   type: "serial"
+    #   serial_command: "B"
+    #   gpio_pin: 27
+    #   cameras: [2]
+    #   cooldown_seconds: 2.0
+
+# ------------------------------------------------------------------------------
+# Servidor API / Streaming
+# ------------------------------------------------------------------------------
+server:
+  host: "0.0.0.0"
+  port: 8000
+  chunk_size_kb: 1024

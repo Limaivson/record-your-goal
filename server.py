@@ -11,11 +11,19 @@ import uvicorn
 import asyncio
 
 
-VIDEO_DIR = 'lances'
-THUMB_DIR = 'thumbnails'
-ASSETS_DIR = 'assets'
-CHUNK_SIZE = 1024 * 1024 
-PORT = 8000
+from config_loader import load_config
+
+_cfg = load_config()
+_rec_cfg = _cfg["recording"]
+_srv_cfg = _cfg["server"]
+
+VIDEO_DIR = _rec_cfg["output_dir"]
+THUMB_DIR = _rec_cfg["thumbnails_dir"]
+ASSETS_DIR = _rec_cfg["assets_dir"]
+RETENTION_DAYS = int(_rec_cfg["retention_days"])
+CHUNK_SIZE = int(_srv_cfg["chunk_size_kb"]) * 1024
+HOST = _srv_cfg["host"]
+PORT = int(_srv_cfg["port"])
 
 for d in [VIDEO_DIR, THUMB_DIR, ASSETS_DIR]:
     os.makedirs(d, exist_ok=True)
@@ -51,7 +59,7 @@ class VideoModel(BaseModel):
 def clean_old_videos():
     print("🧹 Verificando vídeos antigos para limpeza...")
     now = time.time()
-    cutoff = 30 * 86400
+    cutoff = RETENTION_DAYS * 86400
     
     count = 0
     try:
@@ -241,4 +249,4 @@ async def startup_event():
     asyncio.create_task(watch_folder())
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=PORT)
+    uvicorn.run(app, host=HOST, port=PORT)
