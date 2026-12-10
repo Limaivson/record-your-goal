@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 
 class Cam:
@@ -44,7 +45,12 @@ class Cam:
 
     @property
     def rtsp_url(self) -> str:
-        auth = f"{self.user}:{self.password}@" if self.user else ""
+        if self.user:
+            user_enc = quote(str(self.user), safe="")
+            pass_enc = quote(str(self.password), safe="")
+            auth = f"{user_enc}:{pass_enc}@"
+        else:
+            auth = ""
         return f"rtsp://{auth}{self.ip}:{self.port}/{self.stream_path}"
 
     def _clear_buffer_dir(self) -> None:
